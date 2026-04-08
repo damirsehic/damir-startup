@@ -1,0 +1,77 @@
+#!/bin/bash
+
+# Bind workspaces to correct monitors
+hyprctl keyword workspace 1,monitor:DP-2
+hyprctl keyword workspace 2,monitor:DP-2
+hyprctl keyword workspace 3,monitor:DP-2
+hyprctl keyword workspace 4,monitor:DP-2
+hyprctl keyword workspace 9,monitor:DP-3
+
+# Record existing window addresses
+mapfile -t existing < <(hyprctl clients -j | jq -r '.[].address')
+
+is_new() {
+  local addr="$1"
+  for e in "${existing[@]}"; do
+    [ "$addr" = "$e" ] && return 1
+  done
+  return 0
+}
+
+# Launch all apps
+brave &
+slack &
+code &
+uwsm app -- xdg-terminal-exec &
+uwsm app -- xdg-terminal-exec &
+
+# Wait for new windows and collect their addresses
+declare -A found
+needed=5
+timeout=100
+
+for i in $(seq 1 "$timeout"); do
+  while IFS=$'\t' read -r addr class; do
+    [ -z "$addr" ] && continue
+    is_new "$addr" || continue
+    # Skip if already tracked
+    [ -n "${found[$addr]}" ] && continue
+    found[$addr]="$class"
+  done < <(hyprctl clients -j | jq -r '.[] | [.address, .class] | @tsv')
+
+  [ "${#found[@]}" -ge "$needed" ] && break
+  sleep 0.1
+done
+
+# Sort new windows by class
+brave_addr="" slack_addr="" code_addr=""
+term_addrs=()
+
+for addr in "${!found[@]}"; do
+  case "${found[$addr]}" in
+    brave-browser) brave_addr="$addr" ;;
+    Slack)         slack_addr="$addr" ;;
+    code)          code_addr="$addr" ;;
+    Alacritty)     term_addrs+=("$addr") ;;
+  esac
+done
+
+# Move each window to its workspace
+[ -n "$brave_addr" ] && hyprctl dispatch movetoworkspacesilent 1,"address:$brave_addr"
+[ -n "$slack_addr" ] && hyprctl dispatch movetoworkspacesilent 3,"address:$slack_addr"
+
+# Terminal must go to ws 2 FIRST (left), then VSCode (right)
+[ -n "${term_addrs[0]}" ] && hyprctl dispatch movetoworkspacesilent 2,"address:${term_addrs[0]}"
+[ -n "$code_addr" ]  && hyprctl dispatch movetoworkspacesilent 2,"address:$code_addr"
+
+# Second terminal → ws 9
+[ -n "${term_addrs[1]}" ] && hyprctl dispatch movetoworkspacesilent 9,"address:${term_addrs[1]}"
+
+# Set 1/3 split: focus terminal, shrink it from 50% to 33%
+if [ -n "${term_addrs[0]}" ]; then
+  hyprctl dispatch focuswindow "address:${term_addrs[0]}"
+  hyprctl dispatch layoutmsg splitratio -0.25
+fi
+
+# Switch to workspace 1
+hyprctl dispatch workspace 1
